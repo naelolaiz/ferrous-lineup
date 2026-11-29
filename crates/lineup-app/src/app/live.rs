@@ -64,7 +64,7 @@ fn typing_note(key: Key) -> Option<Note> {
         .map(|&(_, midi)| Note::new(midi))
 }
 
-/// A key that is down.
+/// A key that is down, or that the sustain pedal holds on.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Held {
     pitch: Note,
@@ -73,6 +73,8 @@ struct Held {
     channel: usize,
     /// Where playback was when it went down, if it is being recorded.
     recorded_from: Option<f64>,
+    /// Let go of, but the sustain pedal holds it on.
+    held_by_pedal: bool,
 }
 
 /// What the app remembers about playing live.
@@ -83,8 +85,10 @@ pub(super) struct Live {
     /// The typing keys that are down, and the note each one plays.
     typing_down: Vec<(Key, Note)>,
     /// Every key that is down, from either keyboard, in the order they
-    /// went down.
+    /// went down, and the keys the sustain pedal holds on.
     held: Vec<Held>,
+    /// Whether the sustain pedal of the MIDI keyboard is down.
+    pedal: bool,
     /// Whether keys are recorded while the pattern plays.
     recording: bool,
     /// The live channel last sent to the audio thread.
@@ -110,6 +114,7 @@ impl Live {
             typing: false,
             typing_down: Vec::new(),
             held: Vec::new(),
+            pedal: false,
             recording: false,
             channel_sent: None,
             menu_was_open: false,
@@ -124,9 +129,26 @@ impl Live {
         self.typing
     }
 
-    /// The pitches held down right now.
+    /// The pitches sounding right now: the keys held down, and the ones
+    /// the sustain pedal holds on.
     pub(super) fn held_pitches(&self) -> Vec<Note> {
         self.held.iter().map(|held| held.pitch).collect()
+    }
+
+    /// The pitches whose keys are down right now, without the ones the
+    /// sustain pedal holds on.
+    pub(super) fn pressed_pitches(&self) -> Vec<Note> {
+        self.held
+            .iter()
+            .filter(|held| !held.held_by_pedal)
+            .map(|held| held.pitch)
+            .collect()
+    }
+
+    /// The audio thread lets go of every key when playback stops, so the
+    /// keys only the pedal held are not sounding any more.
+    pub(super) fn stopped(&mut self) {
+        self.held.retain(|held| !held.held_by_pedal);
     }
 
     /// Forgets which channel the audio thread plays, so it is sent again:
@@ -288,9 +310,16 @@ impl LineupApp {
         }
     }
 
-    /// Lets go of every key, as when the MIDI keyboard is disconnected.
+    /// Lets go of every key, and of the sustain pedal, as when the MIDI
+    /// keyboard is disconnected.
     pub(super) fn release_all_keys(&mut self) {
         self.live.typing_down.clear();
+        // The pedal first, or the notes would go on sounding.
+        self.live.pedal = false;
+        self.send(Command::Live(MidiMessage::Sustain {
+            channel: 0,
+            down: false,
+        }));
         for held in std::mem::take(&mut self.live.held) {
             self.send(Command::Live(MidiMessage::NoteOff {
                 channel: 0,
@@ -299,8 +328,14 @@ impl LineupApp {
         }
     }
 
-    /// Keeps track of the keys that are down, and records them.
-    fn key_played(&mut self, played: Played) {
+    /// Keeps track of the keys that are down and of the sustain pedal,
+    /// and records the keys.
+    ///
+    /// While the pedal is down, a key let go of stays in the list, as it
+    /// keeps sounding, and is recorded when the pedal comes up: the note
+    /// in the pattern lasts as long as it was heard, as when a MIDI file
+    /// with the pedal is opened.
+    pub(super) fn key_played(&mut self, played: Played) {
         match played.message {
             MidiMessage::NoteOn {
                 pitch, velocity, ..
@@ -308,7 +343,12 @@ impl LineupApp {
                 let Some(channel) = self.piano_roll.selected_channel() else {
                     return;
                 };
-                self.live.held.retain(|held| held.pitch != pitch);
+                // The same pitch again (struck again while the pedal holds
+                // it, or down on both keyboards): the note before ends now.
+                if let Some(index) = self.live.held.iter().position(|held| held.pitch == pitch) {
+                    let before = self.live.held.remove(index);
+                    self.record_until(before, played.position);
+                }
                 self.live.follow.key_down();
                 let recorded_from = played.position.filter(|_| self.is_recording());
                 self.live.held.push(Held {
@@ -316,18 +356,46 @@ impl LineupApp {
                     velocity,
                     channel,
                     recorded_from,
+                    held_by_pedal: false,
                 });
             }
             MidiMessage::NoteOff { pitch, .. } => {
-                let Some(index) = self.live.held.iter().position(|held| held.pitch == pitch) else {
+                let Some(index) = self
+                    .live
+                    .held
+                    .iter()
+                    .position(|held| held.pitch == pitch && !held.held_by_pedal)
+                else {
                     return;
                 };
-                let held = self.live.held.remove(index);
-                if let (Some(from), Some(until)) = (held.recorded_from, played.position) {
-                    self.record(held, from, until);
+                if self.live.pedal {
+                    self.live.held[index].held_by_pedal = true;
+                } else {
+                    let held = self.live.held.remove(index);
+                    self.record_until(held, played.position);
+                }
+            }
+            MidiMessage::Sustain { down, .. } => {
+                self.live.pedal = down;
+                if !down {
+                    let (let_go, still_down) = std::mem::take(&mut self.live.held)
+                        .into_iter()
+                        .partition(|held| held.held_by_pedal);
+                    self.live.held = still_down;
+                    for held in let_go {
+                        self.record_until(held, played.position);
+                    }
                 }
             }
             MidiMessage::ProgramChange { .. } => {}
+        }
+    }
+
+    /// Records a key that sounded until `until`, if it is being recorded
+    /// and playback is still going.
+    fn record_until(&mut self, held: Held, until: Option<f64>) {
+        if let (Some(from), Some(until)) = (held.recorded_from, until) {
+            self.record(held, from, until);
         }
     }
 
@@ -343,8 +411,9 @@ impl LineupApp {
         });
     }
 
-    /// Records the keys still down, as if they came up now. Called before
-    /// playback stops, so the take ends where the music did.
+    /// Records the keys still down, and the ones the pedal holds, as if
+    /// they came up now. Called before playback stops, so the take ends
+    /// where the music did.
     pub(super) fn finish_recording(&mut self) {
         let until = self.position();
         for index in 0..self.live.held.len() {
@@ -520,13 +589,19 @@ impl LineupApp {
         let harmony = analyze(self.live.held_pitches());
         let key = self.key_here();
         let described = harmony.describe(key);
-        let text = match self.live.follow.chord() {
+        let mut text = match self.live.follow.chord() {
             Some(chord) => crate::i18n::trf(
                 "🎹 {} · accompaniment in {}",
                 &[&described.trim_end_matches('.'), &key.chord_name(chord)],
             ),
             None => format!("🎹 {described}"),
         };
+        // Why keys let go of are still named: the pedal holds them.
+        if self.live.pedal {
+            text.truncate(text.trim_end_matches('.').len());
+            text.push_str(" · ");
+            text.push_str(tr("pedal down"));
+        }
         Some(text)
     }
 }

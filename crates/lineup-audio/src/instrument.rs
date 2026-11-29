@@ -1349,6 +1349,7 @@ mod tests {
                 MidiMessage::NoteOn { channel, pitch, .. } => (true, channel, pitch.midi()),
                 MidiMessage::NoteOff { channel, pitch } => (false, channel, pitch.midi()),
                 MidiMessage::ProgramChange { .. } => panic!("a drum has no program"),
+                MidiMessage::Sustain { .. } => panic!("no pedal was pressed"),
             })
             .collect();
         assert_eq!(pitches, [(true, 9, 36), (false, 9, 36)]);

@@ -93,7 +93,7 @@ mismos números: Do4 es 60 en Ferrous Lineup porque es 60 en MIDI.
 
 Hay muchas clases de mensaje: potenciómetros y pedales («control
 change»), pitch bends, tics de reloj para mantener las máquinas a
-tiempo. La aplicación necesita tres:
+tiempo. La aplicación necesita cuatro:
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -115,6 +115,12 @@ pub enum MidiMessage {
         channel: u8,
         program: u8,
     },
+    /// The sustain pedal went down or came up. While it is down, keys let
+    /// go of keep sounding, as on a piano, until it comes up.
+    Sustain {
+        channel: u8,
+        down: bool,
+    },
 }
 
 /// The kinds of message, as the top four bits of the status byte.
@@ -122,7 +128,25 @@ const NOTE_OFF: u8 = 0x80;
 const NOTE_ON: u8 = 0x90;
 const CONTROL_CHANGE: u8 = 0xB0;
 const PROGRAM_CHANGE: u8 = 0xC0;
+
+/// The controller number of the sustain pedal (the "damper pedal").
+pub const SUSTAIN_PEDAL: u8 = 64;
+
+/// A controller value from here up is "on": a pedal is down from halfway.
+const PEDAL_DOWN: u8 = 64;
 ```
+
+Un pedal es uno de los 128 *controladores* de un canal, y cada
+movimiento de cualquiera de ellos es la misma clase de mensaje, un
+**control change**: el byte de estado `0xB0` (con el canal), el número
+del controlador y su nuevo valor de 0 a 127. El número 7 es el
+potenciómetro de volumen del canal, el 64 el pedal de sustain (el de
+resonancia del piano), el 66 y el 67 el pedal central (tonal) y el
+celeste. Un pedal sencillo es un interruptor y solo envía 0 (arriba) y
+127 (abajo); uno mejor envía los valores intermedios a medida que se
+mueve el pie, y el estándar MIDI dice que de 64 para arriba cuenta como
+abajo. La aplicación solo lee el controlador 64, el pedal que un
+pianista usa todo el tiempo.
 
 El byte de estado guarda dos cosas a la vez, así que el código lo
 divide con operaciones de bits, las mismas que usan los
@@ -134,32 +158,38 @@ los cuatro inferiores, el canal.
 
 ```rust
 pub fn parse(bytes: &[u8]) -> Option<MidiMessage> {
-    let [status, pitch, velocity, ..] = *bytes else {
+    let [status, first, second, ..] = *bytes else {
         return None;
     };
     // Data bytes have the top bit clear; anything else is malformed.
-    if pitch > 127 || velocity > 127 {
+    if first > 127 || second > 127 {
         return None;
     }
     let channel = status & 0x0F;
-    let pitch = Note::new(pitch);
+    let pitch = Note::new(first);
     match status & 0xF0 {
-        NOTE_ON if velocity > 0 => Some(MidiMessage::NoteOn {
+        NOTE_ON if second > 0 => Some(MidiMessage::NoteOn {
             channel,
             pitch,
-            velocity,
+            velocity: second,
         }),
         NOTE_ON | NOTE_OFF => Some(MidiMessage::NoteOff { channel, pitch }),
+        CONTROL_CHANGE if first == SUSTAIN_PEDAL => Some(MidiMessage::Sustain {
+            channel,
+            down: second >= PEDAL_DOWN,
+        }),
         _ => None,
     }
 }
 ```
 
-`let [status, pitch, velocity, ..] = *bytes else` es un **patrón de
+`let [status, first, second, ..] = *bytes else` es un **patrón de
 slice**. Un slice puede tener cualquier longitud, así que un patrón
 para él describe una *forma*: «al menos tres elementos; llama a los tres
-primeros `status`, `pitch` y `velocity`, y `..` para lo que siga». Si el
-slice es más corto, el patrón no encaja y el bloque `else` retorna. Sin
+primeros `status`, `first` y `second`, y `..` para lo que siga». Los dos
+bytes de datos son una tecla y una velocidad en un mensaje de nota, pero
+un controlador y su valor en un control change, así que llevan nombres
+neutros («primero» y «segundo»). Si el slice es más corto, el patrón no encaja y el bloque `else` retorna. Sin
 patrones de slice, esto sería una comprobación de longitud y tres
 indexaciones, cada una de las cuales podría entrar en pánico si la
 comprobación estuviera mal. El `*` encaja con el slice mismo, no con la
@@ -171,18 +201,20 @@ una constante en un patrón significa «igual a este valor», no «una
 variable nueva». Y `NOTE_ON if velocity > 0` tiene una **guarda de
 match**: el brazo solo encaja cuando además se cumple la condición. Un
 note-on con velocidad 0 cae al brazo siguiente y se convierte en un
-note-off. Muchos teclados envían de verdad eso en lugar de un note-off:
+note-off. La guarda `CONTROL_CHANGE if first == SUSTAIN_PEDAL` deja
+pasar solo el pedal de sustain: un potenciómetro de volumen también es
+un control change, y cae al último brazo, `_ => None`. Muchos teclados envían de verdad eso en lugar de un note-off:
 una serie de mensajes de la misma clase puede omitir el byte de estado
 repetido («running status»), lo que ahorraba tiempo en los cables
 lentos de 1983.
 
-`parse` solo lee notas. Los program changes solo se envían, y cualquier
-otro mensaje, desde un pedal de sustain hasta un tic de reloj, da
-`None`.
+`parse` solo lee notas y el pedal de sustain. Los program changes solo
+se envían, y cualquier otro mensaje, desde el pedal celeste hasta un tic
+de reloj, da `None`.
 
 ### Escribir uno: dos o tres bytes
 
-Una nota son tres bytes, un program change dos. `bytes` devuelve un
+Una nota o el pedal son tres bytes, un program change dos. `bytes` devuelve un
 valor pequeño que guarda tres y dice cuántos cuentan:
 
 ```rust
@@ -232,6 +264,14 @@ pub fn bytes(self) -> MidiBytes {
         MidiMessage::ProgramChange { channel, program } => {
             ([PROGRAM_CHANGE | (channel & 0x0F), program & 0x7F, 0], 2)
         }
+        MidiMessage::Sustain { channel, down } => (
+            [
+                CONTROL_CHANGE | (channel & 0x0F),
+                SUSTAIN_PEDAL,
+                if down { 127 } else { 0 },
+            ],
+            3,
+        ),
     };
     MidiBytes { bytes, len }
 }
@@ -409,7 +449,7 @@ fn play_live(&mut self, message: MidiMessage) {
             pitch, velocity, ..
         } => {
             // A key that is already down (on both keyboards at once,
-            // say) comes up first.
+            // say), or that the pedal holds, comes up first.
             self.release_live(pitch);
             if let Some(channel) = self.live_channel
                 && let Some(state) = self.channels.get_mut(channel)
@@ -417,10 +457,28 @@ fn play_live(&mut self, message: MidiMessage) {
                 state
                     .instrument
                     .note_on(pitch, velocity, HELD, self.sample_rate);
-                self.live_keys[usize::from(pitch.midi())] = Some(channel);
+                self.live_keys[usize::from(pitch.midi())] = Some(LiveKey {
+                    channel,
+                    held_by_pedal: false,
+                });
+            }
+        }
+        MidiMessage::NoteOff { pitch, .. } if self.sustain => {
+            if let Some(key) = &mut self.live_keys[usize::from(pitch.midi())] {
+                key.held_by_pedal = true;
             }
         }
         MidiMessage::NoteOff { pitch, .. } => self.release_live(pitch),
+        MidiMessage::Sustain { down, .. } => {
+            self.sustain = down;
+            if !down {
+                for midi in 0..=127 {
+                    if self.live_keys[usize::from(midi)].is_some_and(|key| key.held_by_pedal) {
+                        self.release_live(Note::new(midi));
+                    }
+                }
+            }
+        }
         MidiMessage::ProgramChange { .. } => {}
     }
 }
@@ -434,11 +492,19 @@ para siempre. Así que el hilo de audio recuerda, para cada una de las
 128 notas, en qué canal bajó su tecla:
 
 ```rust
-live_keys: [Option<usize>; 128],
+/// A key from a keyboard that is sounding on the audio thread.
+struct LiveKey {
+    /// The channel it went down on, and must come up on.
+    channel: usize,
+    /// Let go of, but the sustain pedal holds it on.
+    held_by_pedal: bool,
+}
+
+live_keys: [Option<LiveKey>; 128],
 
 fn release_live(&mut self, pitch: Note) {
-    if let Some(channel) = self.live_keys[usize::from(pitch.midi())].take()
-        && let Some(state) = self.channels.get_mut(channel)
+    if let Some(key) = self.live_keys[usize::from(pitch.midi())].take()
+        && let Some(state) = self.channels.get_mut(key.channel)
     {
         state.instrument.note_off(pitch);
     }
@@ -462,6 +528,50 @@ silenciado, y esté o no tocando el secuenciador. Silenciar detiene las
 notas de la canción en un canal, no la tecla que estás pulsando
 (`muting_a_channel_stops_its_notes_but_not_keys_held_down`). Detener la
 reproducción suelta todo, teclas incluidas.
+
+### El pedal de sustain
+
+En un piano, cada cuerda tiene un *apagador*, una almohadilla de fieltro
+que descansa sobre ella y la hace callar en cuanto sube su tecla. El
+pedal derecho levanta todos los apagadores a la vez: mientras está
+abajo, una tecla soltada sigue sonando, y el sonido se mezcla con las
+notas siguientes. Un pianista lo pisa todo el tiempo, así que un teclado
+que lo ignorara sonaría seco y entrecortado, cada nota cortada donde la
+dejó el dedo.
+
+El hilo de audio hace lo que hacen los apagadores. Guarda en `sustain`
+si el pedal está abajo, y cada `LiveKey` dice si sigue sonando solo
+por el pedal. Dos brazos de `play_live` atienden un note-off. El primero
+tiene una guarda de match, `if self.sustain`: con el pedal abajo, la
+tecla se marca `held_by_pedal` y su nota sigue. Solo con el pedal arriba
+la termina el segundo brazo, el de antes. El orden de los brazos
+importa: Rust los prueba de arriba abajo, y el brazo con guarda tiene
+que ir primero o nunca se llegaría a él.
+
+`if let Some(key) = &mut self.live_keys[...]` toma prestada la entrada
+de forma mutable, así que `key` es un `&mut LiveKey` y
+`key.held_by_pedal = true` cambia el propio array, no una copia. Cuando
+el pedal sube, el bucle termina cada nota que solo sostenía el pedal.
+`Option::is_some_and` es `true` para un `Some` cuyo valor pasa la
+prueba, así que las teclas todavía pulsadas siguen sonando; terminan al
+subir, como siempre.
+
+Una tecla que se vuelve a tocar mientras el pedal la sostiene pasa por
+el brazo del note-on, que llama primero a `release_live`. En un piano la
+cuerda se volvería a golpear mientras todavía suena; aquí la nota vieja
+termina y empieza la nueva, así que cada tecla suena una vez. La
+importación de archivos MIDI hace la misma elección
+([Emparejar note on con note off](#emparejar-note-on-con-note-off)).
+
+El pedal actúa sobre el propio `note_off` de los instrumentos, así que
+todas las clases de instrumento lo siguen sin saber que existen los
+pedales: el sintetizador, los samplers, una SoundFont y un canal de
+salida MIDI, que envía el note-off al sintetizador cuando sube el pedal.
+Los tests `the_sustain_pedal_holds_keys_let_go_until_it_comes_up`,
+`a_key_still_down_when_the_pedal_comes_up_sounds_on`,
+`a_key_struck_again_under_the_pedal_sounds_once` y
+`the_pedal_holds_a_key_on_the_channel_it_went_down_on` cuentan las voces
+que suenan después de cada paso.
 
 ## midir: puertos y conexiones
 
@@ -758,7 +868,8 @@ canal en el que no empezó.
 ### Las teclas pulsadas
 
 Cada tecla pulsada, de cualquiera de los dos teclados, se guarda en una
-lista de `Held`, en el orden en que bajaron:
+lista de `Held`, en el orden en que bajaron, junto con las teclas que
+sostiene el pedal de sustain:
 
 ```rust
 struct Held {
@@ -768,6 +879,8 @@ struct Held {
     channel: usize,
     /// Where playback was when it went down, if it is being recorded.
     recorded_from: Option<f64>,
+    /// Let go of, but the sustain pedal holds it on.
+    held_by_pedal: bool,
 }
 ```
 
@@ -779,6 +892,40 @@ teclas de armonía y el buscador de tonalidad las escuchan
 los acordes** las convierte en el acorde de la banda
 ([Cómo toca la banda una hoja de acordes](../band/band.md)). Grabar
 es un uso más.
+
+La interfaz sigue el pedal igual que el hilo de audio, con la copia que
+recibe de cada mensaje: `Live::pedal` dice si está abajo, y una tecla
+soltada mientras lo está se queda en la lista con `held_by_pedal`. Así
+que la lista tiene dos lecturas:
+
+```rust
+/// The pitches sounding right now: the keys held down, and the ones
+/// the sustain pedal holds on.
+pub(super) fn held_pitches(&self) -> Vec<Note> {
+    self.held.iter().map(|held| held.pitch).collect()
+}
+
+/// The pitches whose keys are down right now, without the ones the
+/// sustain pedal holds on.
+pub(super) fn pressed_pitches(&self) -> Vec<Note> {
+    self.held
+        .iter()
+        .filter(|held| !held.held_by_pedal)
+        .map(|held| held.pitch)
+        .collect()
+}
+```
+
+Lo que *oyes* es `held_pitches`: lo usan la barra de estado, los
+teclados y el buscador de tonalidad, porque una nota que sostiene el
+pedal es parte de la armonía hasta que calla (la barra de estado añade
+«con pedal» para que se entiendan las teclas iluminadas). Lo que tiene
+tu *mano* es `pressed_pitches`, y eso es lo que sigue la banda. Un
+pianista toca el acorde siguiente un instante antes de levantar el pedal
+del anterior, para que el sonido nunca se corte; los dos acordes juntos
+en ese instante no serían ningún acorde, y la banda perdería el cambio.
+Cuando se detiene la reproducción, el hilo de audio suelta todas las
+teclas, así que `Live::stopped` quita las que solo sostenía el pedal.
 
 ## Grabar: de una tecla a una nota
 
@@ -803,7 +950,12 @@ por ti, así que basta ⏺ y luego Espacio.
 Cuando una tecla baja, `key_played` añade un `Held`:
 
 ```rust
-self.live.held.retain(|held| held.pitch != pitch);
+// The same pitch again (struck again while the pedal holds
+// it, or down on both keyboards): the note before ends now.
+if let Some(index) = self.live.held.iter().position(|held| held.pitch == pitch) {
+    let before = self.live.held.remove(index);
+    self.record_until(before, played.position);
+}
 self.live.follow.key_down();
 let recorded_from = played.position.filter(|_| self.is_recording());
 self.live.held.push(Held {
@@ -811,12 +963,13 @@ self.live.held.push(Held {
     velocity,
     channel,
     recorded_from,
+    held_by_pedal: false,
 });
 ```
 
-`retain` quita primero la misma altura si ya estaba pulsada (en el otro
-teclado, por ejemplo), así que cada altura está una sola vez en la
-lista.
+El `if let` saca primero la misma altura si ya estaba (pulsada en el
+otro teclado, o sostenida por el pedal), y la graba hasta ahora, así que
+cada altura está una sola vez en la lista.
 
 `Option::filter` conserva un `Some` solo si el closure dice que sí, y si
 no lo convierte en `None`. Así que `recorded_from` es la posición cuando
@@ -828,14 +981,48 @@ Cuando la tecla sube, su `Held` sale de la lista, y si tiene posición de
 inicio y hay posición final, se convierte en una nota:
 
 ```rust
-let held = self.live.held.remove(index);
-if let (Some(from), Some(until)) = (held.recorded_from, played.position) {
-    self.record(held, from, until);
+fn record_until(&mut self, held: Held, until: Option<f64>) {
+    if let (Some(from), Some(until)) = (held.recorded_from, until) {
+        self.record(held, from, until);
+    }
 }
 ```
 
 Hacer match con una tupla de dos `Option` comprueba los dos a la vez:
 el bloque solo se ejecuta si los dos son `Some`.
+
+Con el pedal de sustain abajo, una tecla que sube todavía no se graba:
+se marca `held_by_pedal` y se queda en la lista. La nota del patrón
+debe durar lo que se *oyó*, como cuando se abre un archivo MIDI tocado
+con pedal, o el patrón sonaría seco, cada nota tan corta como el dedo
+sobre la tecla. Cuando el pedal sube, la lista se divide en dos:
+
+```rust
+MidiMessage::Sustain { down, .. } => {
+    self.live.pedal = down;
+    if !down {
+        let (let_go, still_down) = std::mem::take(&mut self.live.held)
+            .into_iter()
+            .partition(|held| held.held_by_pedal);
+        self.live.held = still_down;
+        for held in let_go {
+            self.record_until(held, played.position);
+        }
+    }
+}
+```
+
+`std::mem::take` saca la lista y deja una vacía en su lugar, así que el
+bucle puede llamar a `record_until`, que necesita `&mut self`, mientras
+recorre las teclas. `partition` manda cada tecla a una de dos listas,
+como hace la importación con sus notas; su tipo sale de la línea de
+abajo, que vuelve a poner `still_down` en un `Vec<Held>`. Una tecla que
+se vuelve a tocar bajo el pedal graba la nota anterior en ese momento:
+el brazo del note-on busca la misma altura en la lista, y
+`record_until` la termina en la posición de la tecla nueva, como el
+hilo de audio termina su sonido. El test
+`a_key_let_go_under_the_sustain_pedal_is_recorded_until_the_pedal_comes_up`
+toca todo esto con posiciones inventadas.
 
 ### Cuantizar: `recorded_note`
 
@@ -997,6 +1184,8 @@ pub(super) fn finish_recording(&mut self) {
 
 Las teclas siguen en la lista (siguen pulsadas, y siguen sonando), pero
 su `recorded_from` se borra, así que su subida más tarde no graba nada.
+Las teclas que sostiene el pedal también se graban aquí, terminando
+donde se detuvo la música.
 El bucle va por índice, no `for held in &self.live.held`, porque
 `record` necesita `&mut self` mientras la lista está prestada. `Held`
 es `Copy`, así que `let held = self.live.held[index];` lo copia, y el
@@ -2309,16 +2498,18 @@ suena mientras se toca la canción.
 
 ## Cómo se prueba
 
-- `midi.rs`: `parse` con note-ons, note-offs, un note-on silencioso, y
-  mensajes que debe ignorar (un pedal de sustain, un pitch bend, un tic
-  de reloj, un mensaje demasiado corto, un byte de datos fuera de
-  rango), y cada mensaje a bytes y de vuelta.
+- `midi.rs`: `parse` con note-ons, note-offs, un note-on silencioso, el
+  pedal de sustain en 0, 63, 64 y 127, y mensajes que debe ignorar (un
+  potenciómetro de volumen, el pedal tonal, un pitch bend, un tic de
+  reloj, un mensaje demasiado corto, un byte de datos fuera de rango), y
+  cada mensaje a bytes y de vuelta.
 - `record.rs`: las reglas de cuantización, con posiciones inventadas.
 - `engine.rs`: `keys_play_the_live_channel_until_they_come_up`,
   `a_key_comes_up_on_the_channel_it_went_down_on`,
   `a_key_up_leaves_the_sequencers_notes_alone`,
   `keys_from_a_midi_keyboard_skip_the_command_queue`,
-  `removing_channels_lets_go_of_their_keys`,
+  `removing_channels_lets_go_of_their_keys`, los cuatro tests del pedal
+  de sustain,
   `midi_out_channels_send_their_notes`,
   `removing_a_midi_out_ends_its_notes`, y los dos tests de que un
   mensaje MIDI espera a que haya sitio en lugar de perderse, en orden.

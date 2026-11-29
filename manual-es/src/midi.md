@@ -29,6 +29,19 @@ Si el menú dice **MIDI no disponible**, el sistema no le dio a la
 aplicación ningún MIDI. En Linux, MIDI necesita el secuenciador ALSA;
 ver [Solución de problemas](troubleshooting.md).
 
+## El pedal de resonancia
+
+Un pedal de resonancia (sustain) conectado al teclado funciona como en
+un piano: mientras está pisado, las teclas que sueltas siguen sonando, y
+se apagan cuando levantas el pedal. Una tecla que vuelves a tocar
+mientras el pedal la sostiene empieza de nuevo. Mientras el pedal está
+pisado la barra de estado dice **con pedal**, y sigue nombrando las
+notas que el pedal sostiene, porque todavía se oyen. El pedal sostiene
+también las notas del teclado del equipo y de las teclas de armonía.
+
+Solo se lee el pedal de resonancia, el de la derecha de los tres de un
+piano: un pedal celeste o uno central (tonal) no hacen nada.
+
 ## El teclado del equipo
 
 Marca **MIDI > Teclado del equipo como piano**, y las teclas de letras
@@ -56,7 +69,8 @@ El botón **●**, junto a ▶, graba en un patrón lo que tocas:
 2. Haz clic en **●**. Se pone rojo, y la aplicación pasa al modo
    patrón.
 3. Pulsa **Espacio** para tocar el patrón, y toca junto con él. Cada
-   nota entra en el patrón cuando sueltas su tecla.
+   nota entra en el patrón cuando sueltas su tecla o, si el pedal de
+   resonancia la sostiene, cuando levantas el pedal.
 4. Haz clic otra vez en **●** para dejar de grabar.
 
 El patrón da vueltas mientras grabas, y cada vuelta se suma a lo que ya
@@ -65,7 +79,8 @@ siguiente. Cada nota se lleva al paso más cercano de la cuadrícula, así
 que una nota un poco adelantada o atrasada cae en el pulso, y un toque
 rápido igual da una nota de un paso. Se conserva la fuerza con que
 tocaste. Una nota que sigue sonando cuando termina el patrón se corta
-ahí.
+ahí. Una nota que sostiene el pedal dura lo que la oíste, como al abrir
+un archivo MIDI tocado con pedal.
 
 Una toma dura hasta que se detiene la música o haces clic en **●**, y
 **Ctrl+Z** deshace la toma entera. Con **Ajustar las notas que tocas**
@@ -93,7 +108,10 @@ No hace falta tocar el acorde entero:
 | tres teclas o más | el acorde que forman |
 
 El último acorde se queda hasta que tocas otro, y la barra de estado
-dice en qué acorde está el acompañamiento. Cuando se detiene la
+dice en qué acorde está el acompañamiento. Solo cuentan las teclas
+bajadas, no las que sostiene el pedal de resonancia, así que puedes
+tocar el acorde siguiente antes de levantar el pedal del anterior.
+Cuando se detiene la
 reproducción vuelven las notas escritas: la canción misma no cambia.
 [Las teclas de armonía](harmony-keys.md) también pueden tocar acordes
 para la banda.

@@ -6847,3 +6847,80 @@ fn ear_training_asks_micromodes_forms_and_rows() {
         }
     }
 }
+
+/// The notes of `pitch` in the selected pattern, on channel 0, as
+/// `(start, length)`.
+fn recorded(app: &LineupApp, pitch: u8) -> Vec<(usize, usize)> {
+    let pattern = app.project.pattern(app.pattern).expect("a pattern");
+    let mut notes: Vec<(usize, usize)> = pattern
+        .notes(0)
+        .iter()
+        .filter(|note| note.pitch.midi() == pitch)
+        .map(|note| (note.start, note.length))
+        .collect();
+    notes.sort_unstable();
+    notes
+}
+
+#[test]
+fn a_key_let_go_under_the_sustain_pedal_is_recorded_until_the_pedal_comes_up() {
+    use crate::midi::Played;
+    let mut screen = Screen::new();
+    let app = &mut screen.app;
+    app.piano_roll.select(0);
+    app.toggle_recording();
+    app.playing = true;
+    assert!(app.is_recording());
+    assert!(app.project.pattern(app.pattern).unwrap().length() >= 16);
+    let (c, d, e) = (100, 101, 102);
+    let play = |app: &mut LineupApp, message, at| {
+        app.key_played(Played {
+            message,
+            position: Some(at),
+        });
+    };
+    let down = |pitch| MidiMessage::NoteOn {
+        channel: 0,
+        pitch: Note::new(pitch),
+        velocity: 90,
+    };
+    let up = |pitch| MidiMessage::NoteOff {
+        channel: 0,
+        pitch: Note::new(pitch),
+    };
+    let pedal = |down| MidiMessage::Sustain { channel: 0, down };
+
+    // Without the pedal, a note ends when its key comes up.
+    play(app, down(c), 0.0);
+    play(app, up(c), 1.0);
+    assert_eq!(recorded(app, c), [(0, 1)]);
+
+    play(app, pedal(true), 1.0);
+    play(app, down(c), 2.0);
+    play(app, up(c), 3.0);
+    assert_eq!(recorded(app, c), [(0, 1)], "the pedal holds it on");
+    assert_eq!(app.live.held_pitches(), [Note::new(c)], "it still sounds");
+    assert!(app.live.pressed_pitches().is_empty(), "but its key is up");
+    let status = app.held_chord().expect("a key sounds");
+    assert!(status.ends_with(" · pedal down"), "{status}");
+    play(app, down(d), 4.0);
+    play(app, pedal(false), 6.0);
+    assert_eq!(
+        recorded(app, c),
+        [(0, 1), (2, 4)],
+        "until the pedal came up"
+    );
+    assert_eq!(recorded(app, d), [], "D's key is still down");
+    play(app, up(d), 7.0);
+    assert_eq!(recorded(app, d), [(4, 3)]);
+    assert!(app.live.held_pitches().is_empty());
+
+    // Struck again under the pedal: the first note ends there.
+    play(app, pedal(true), 8.0);
+    play(app, down(e), 8.0);
+    play(app, up(e), 9.0);
+    play(app, down(e), 10.0);
+    play(app, up(e), 11.0);
+    play(app, pedal(false), 12.0);
+    assert_eq!(recorded(app, e), [(8, 2), (10, 2)]);
+}

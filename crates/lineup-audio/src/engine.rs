@@ -465,6 +465,15 @@ impl LiveInput {
     }
 }
 
+/// A key from a keyboard that is sounding on the audio thread.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LiveKey {
+    /// The channel it went down on, and must come up on.
+    channel: usize,
+    /// Let go of, but the sustain pedal holds it on.
+    held_by_pedal: bool,
+}
+
 /// When the sound of one block reaches the speakers, and where the song
 /// is then.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -933,10 +942,13 @@ pub(crate) struct AudioThread {
     midi_backlog: VecDeque<MidiMessage>,
     /// The channel that keys play.
     live_channel: Option<usize>,
-    /// For each of the 128 notes whose key is down, the channel it went
-    /// down on. The key must come up on the same channel, even if
-    /// another one has been selected in between, or the note would never end.
-    live_keys: [Option<usize>; 128],
+    /// For each of the 128 notes whose key is down, or held on by the
+    /// sustain pedal, the channel it went down on. The key must come up
+    /// on the same channel, even if another one has been selected in
+    /// between, or the note would never end.
+    live_keys: [Option<LiveKey>; 128],
+    /// Whether the sustain pedal of the keyboard is down.
+    sustain: bool,
     /// What the metronome plays on each step of the song, and of the
     /// selected pattern.
     song_clicks: Vec<Click>,
@@ -1041,6 +1053,7 @@ impl AudioThread {
             midi_backlog: VecDeque::with_capacity(MIDI_BACKLOG),
             live_channel: Some(0),
             live_keys: [None; 128],
+            sustain: false,
             song_clicks: Vec::new(),
             pattern_clicks: Vec::new(),
             metronome: false,
@@ -1948,13 +1961,18 @@ impl AudioThread {
     ///
     /// Live notes play like a preview: on a muted channel too, and
     /// whether or not the sequencer is playing.
+    ///
+    /// While the sustain pedal is down, a key let go of keeps sounding,
+    /// as the strings of a piano do when the pedal lifts the dampers off
+    /// them. Its note ends when the pedal comes up, or when the same key
+    /// is struck again.
     fn play_live(&mut self, message: MidiMessage) {
         match message {
             MidiMessage::NoteOn {
                 pitch, velocity, ..
             } => {
                 // A key that is already down (on both keyboards at once,
-                // say) comes up first.
+                // say), or that the pedal holds, comes up first.
                 self.release_live(pitch);
                 if let Some(channel) = self.live_channel
                     && let Some(state) = self.channels.get_mut(channel)
@@ -1962,18 +1980,36 @@ impl AudioThread {
                     state
                         .instrument
                         .note_on(pitch, velocity, HELD, self.sample_rate);
-                    self.live_keys[usize::from(pitch.midi())] = Some(channel);
+                    self.live_keys[usize::from(pitch.midi())] = Some(LiveKey {
+                        channel,
+                        held_by_pedal: false,
+                    });
+                }
+            }
+            MidiMessage::NoteOff { pitch, .. } if self.sustain => {
+                if let Some(key) = &mut self.live_keys[usize::from(pitch.midi())] {
+                    key.held_by_pedal = true;
                 }
             }
             MidiMessage::NoteOff { pitch, .. } => self.release_live(pitch),
+            MidiMessage::Sustain { down, .. } => {
+                self.sustain = down;
+                if !down {
+                    for midi in 0..=127 {
+                        if self.live_keys[usize::from(midi)].is_some_and(|key| key.held_by_pedal) {
+                            self.release_live(Note::new(midi));
+                        }
+                    }
+                }
+            }
             MidiMessage::ProgramChange { .. } => {}
         }
     }
 
     /// Lets go of a key, on the channel it went down on.
     fn release_live(&mut self, pitch: Note) {
-        if let Some(channel) = self.live_keys[usize::from(pitch.midi())].take()
-            && let Some(state) = self.channels.get_mut(channel)
+        if let Some(key) = self.live_keys[usize::from(pitch.midi())].take()
+            && let Some(state) = self.channels.get_mut(key.channel)
         {
             state.instrument.note_off(pitch);
         }
@@ -3629,6 +3665,77 @@ mod tests {
         send(&mut h, Command::Live(key_up(Note::A4)));
         render(&mut h, 48_000);
         assert_eq!(voices(&h, 1), 0);
+    }
+
+    fn pedal(down: bool) -> MidiMessage {
+        MidiMessage::Sustain { channel: 0, down }
+    }
+
+    #[test]
+    fn the_sustain_pedal_holds_keys_let_go_until_it_comes_up() {
+        let mut h = harness();
+        add_synth(&mut h, &[]);
+        send(&mut h, Command::Live(pedal(true)));
+        send(&mut h, Command::Live(key_down(Note::C4)));
+        send(&mut h, Command::Live(key_up(Note::C4)));
+        render(&mut h, 48_000);
+        assert_eq!(voices(&h, 0), 1, "the pedal holds it");
+        send(&mut h, Command::Live(pedal(false)));
+        render(&mut h, 48_000);
+        assert_eq!(voices(&h, 0), 0);
+        // With the pedal up, a key ends when it comes up again.
+        send(&mut h, Command::Live(key_down(Note::C4)));
+        send(&mut h, Command::Live(key_up(Note::C4)));
+        render(&mut h, 48_000);
+        assert_eq!(voices(&h, 0), 0);
+    }
+
+    #[test]
+    fn a_key_still_down_when_the_pedal_comes_up_sounds_on() {
+        let mut h = harness();
+        add_synth(&mut h, &[]);
+        send(&mut h, Command::Live(pedal(true)));
+        send(&mut h, Command::Live(key_down(Note::C4)));
+        send(&mut h, Command::Live(key_down(Note::new(64))));
+        send(&mut h, Command::Live(key_up(Note::new(64))));
+        send(&mut h, Command::Live(pedal(false)));
+        render(&mut h, 48_000);
+        assert_eq!(voices(&h, 0), 1, "C4 is still down, E4 is not");
+        send(&mut h, Command::Live(key_up(Note::C4)));
+        render(&mut h, 48_000);
+        assert_eq!(voices(&h, 0), 0);
+    }
+
+    #[test]
+    fn a_key_struck_again_under_the_pedal_sounds_once() {
+        let mut h = harness();
+        add_synth(&mut h, &[]);
+        send(&mut h, Command::Live(pedal(true)));
+        for _ in 0..3 {
+            send(&mut h, Command::Live(key_down(Note::C4)));
+            send(&mut h, Command::Live(key_up(Note::C4)));
+        }
+        render(&mut h, 48_000);
+        assert_eq!(voices(&h, 0), 1, "each strike ends the one before");
+        send(&mut h, Command::Live(pedal(false)));
+        render(&mut h, 48_000);
+        assert_eq!(voices(&h, 0), 0);
+    }
+
+    #[test]
+    fn the_pedal_holds_a_key_on_the_channel_it_went_down_on() {
+        let mut h = harness();
+        add_synth(&mut h, &[]);
+        add_synth(&mut h, &[]);
+        send(&mut h, Command::Live(pedal(true)));
+        send(&mut h, Command::Live(key_down(Note::C4)));
+        send(&mut h, Command::Live(key_up(Note::C4)));
+        send(&mut h, Command::SetLiveChannel(Some(1)));
+        render(&mut h, 48_000);
+        assert_eq!((voices(&h, 0), voices(&h, 1)), (1, 0));
+        send(&mut h, Command::Live(pedal(false)));
+        render(&mut h, 48_000);
+        assert_eq!(voices(&h, 0), 0, "the note on channel 0 has ended");
     }
 
     #[test]

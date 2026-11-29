@@ -77,6 +77,7 @@ Palíndromo (serie): band/practice.md#series-p-i-r-y-ri
 Paquetes de cada versión: shipping/releases.md
 Partitura guía: band/lead-sheet.md
 Patrón: program/project.md
+Pedal de sustain: sound/midi.md#el-pedal-de-sustain, sound/midi.md#emparejar-note-on-con-note-off
 Piano roll: program/editors.md
 Pista bloqueada: band/song-form.md#bloquear-una-pista-los-estilos-tocan-a-su-alrededor
 Pista: program/editors.md#la-lista-de-reproducción
