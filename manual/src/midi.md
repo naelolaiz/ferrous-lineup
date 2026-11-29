@@ -27,6 +27,19 @@ If the menu says **MIDI unavailable**, the system gave the app no MIDI
 at all. On Linux, MIDI needs the ALSA sequencer; see
 [Troubleshooting](troubleshooting.md).
 
+## The sustain pedal
+
+A sustain pedal plugged into the keyboard works as on a piano: while it
+is down, the keys you let go of go on sounding, and they stop when you
+lift the pedal. A key you strike again while the pedal holds it starts
+again. While the pedal is down the status bar says **pedal down**, and
+it goes on naming the notes the pedal holds, since you still hear them.
+The pedal holds the notes of the computer keyboard and of the harmony
+keys too.
+
+Only the sustain pedal, the right one of a piano's three, is read: a
+soft or a middle (sostenuto) pedal does nothing.
+
 ## The computer keyboard
 
 Tick **MIDI > Typing keyboard to piano**, and the letter keys play the
@@ -52,7 +65,8 @@ The **●** button, next to ▶, records what you play into a pattern:
 1. Select the channel to record on, and the pattern to record into.
 2. Click **●**. It turns red, and the app switches to pattern mode.
 3. Press **Space** to play the pattern, and play along. Each note goes
-   into the pattern when you let go of its key.
+   into the pattern when you let go of its key, or, if the sustain
+   pedal holds it, when you lift the pedal.
 4. Click **●** again to stop recording.
 
 The pattern goes round and round while you record, and every pass adds
@@ -60,7 +74,8 @@ to it: play the bass notes on one pass and the chords on the next. Each
 note is moved to the nearest step of the grid, so a note a little early
 or late lands on the beat, and a quick tap still makes a note one step
 long. How hard you played is kept. A note still held when the pattern
-ends is cut there.
+ends is cut there. A note the pedal holds lasts as long as you heard
+it, as when you open a MIDI file played with the pedal.
 
 A take lasts until the music stops or you click **●**, and **Ctrl+Z**
 takes the whole take back. With **Snap notes you play** on (right-click
@@ -87,7 +102,9 @@ You don't need to play the whole chord:
 | three keys or more | the chord they make |
 
 The last chord stays until you play another, and the status bar says
-which chord the accompaniment is in. When playback stops the written
+which chord the accompaniment is in. Only the keys that are down count,
+not the ones the sustain pedal holds, so you can play the next chord
+before you lift the pedal off the last one. When playback stops the written
 notes come back: the song itself does not change. [The harmony
 keys](harmony-keys.md) can play chords to the band too.
 

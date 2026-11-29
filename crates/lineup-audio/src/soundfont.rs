@@ -216,6 +216,14 @@ fn play(synthesizer: &mut Synthesizer, message: MidiMessage) {
         MidiMessage::ProgramChange { channel, program } => {
             synthesizer.process_midi_message(i32::from(channel), 0xC0, i32::from(program), 0)
         }
+        // The engine holds keys for the pedal itself (see
+        // `AudioThread::play_live`), so this only comes from elsewhere.
+        MidiMessage::Sustain { channel, down } => synthesizer.process_midi_message(
+            i32::from(channel),
+            0xB0,
+            i32::from(lineup_core::midi::SUSTAIN_PEDAL),
+            if down { 127 } else { 0 },
+        ),
     }
 }
 

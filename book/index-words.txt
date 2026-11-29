@@ -84,6 +84,7 @@ Soloist: band/soloist.md
 Song form: band/song-form.md
 Song structure: program/project.md#sections-repeats-and-loops
 SoundFont: sound/soundfonts.md
+Sustain pedal: sound/midi.md#the-sustain-pedal, sound/midi.md#pairing-note-on-with-note-off
 Speed trainer: band/practice.md
 Style editor: band/style-editor.md
 Style: band/library.md#styles-a-table-in-a-static, band/band.md, band/song-form.md#a-style-for-each-section

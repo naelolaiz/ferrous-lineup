@@ -8,9 +8,9 @@
 //! Three threads share the work, and none of them waits for another:
 //!
 //! - midir runs a thread of its own that calls [`on_message`] for every
-//!   message from the keyboard. Notes go straight to the audio thread
-//!   through a [`LiveInput`], and a copy goes to the UI, which shows the
-//!   keys held down and records them.
+//!   message from the keyboard. Notes and the sustain pedal go straight
+//!   to the audio thread through a [`LiveInput`], and a copy goes to the
+//!   UI, which shows the keys held down and records them.
 //! - The audio thread plays the notes, and MIDI Out channels turn notes
 //!   into messages, which it leaves in a [`MidiOutput`] queue.
 //! - A sending thread, started here, empties that queue into the output
@@ -146,8 +146,9 @@ impl InputLink {
                 let pitch = at.map_or(key, |at| self.sounding.remove(at).1);
                 MidiMessage::NoteOff { channel, pitch }
             }
-            // Never read from a keyboard (see `MidiMessage::parse`).
-            MidiMessage::ProgramChange { .. } => message,
+            // The pedal has no note to snap, and a program change is
+            // never read from a keyboard (see `MidiMessage::parse`).
+            MidiMessage::Sustain { .. } | MidiMessage::ProgramChange { .. } => message,
         }
     }
 }

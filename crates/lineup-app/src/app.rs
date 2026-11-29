@@ -624,6 +624,7 @@ impl LineupApp {
         self.stop_voice();
         self.playing = false;
         self.send(Command::Stop);
+        self.live.stopped();
     }
 
     /// How long the loop being played is: the selected pattern, or the

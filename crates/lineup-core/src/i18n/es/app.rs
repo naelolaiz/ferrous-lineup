@@ -1464,6 +1464,7 @@ pub(super) const TEXTS: &[(&str, &str)] = &[
     ("PATTERN", "PATRÓN"),
     ("Patterns", "Patrones"),
     ("PDF document", "Documento PDF"),
+    ("pedal down", "con pedal"),
     ("Pitches", "Alturas"),
     ("Piano + nylon guitar", "Piano + guitarra de nailon"),
     ("Piano + strings", "Piano + cuerdas"),

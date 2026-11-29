@@ -70,7 +70,9 @@ impl LineupApp {
         if !std::mem::take(&mut self.live.follow.key_went_down) {
             return;
         }
-        let Some(chord) = chord_held(&self.live.held_pitches()) else {
+        // The keys down, not the ones the sustain pedal holds: a pianist
+        // plays the next chord before lifting the pedal off the last one.
+        let Some(chord) = chord_held(&self.live.pressed_pitches()) else {
             return;
         };
         if self.live.follow.chord != Some(chord) {
